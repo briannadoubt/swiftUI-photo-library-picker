@@ -840,8 +840,8 @@ extension UIAlertController {
     ///   - images: for content to select
     ///   - selection: type and action for selection of image/images
     
-    func addPhotoLibraryPicker(flow: UICollectionView.ScrollDirection, paging: Bool, selection: PhotoLibraryPickerViewController.Selection) {
-        let selection: PhotoLibraryPickerViewController.Selection = selection
+    func addPhotoLibraryPicker(flow: UICollectionView.ScrollDirection, paging: Bool, scroll: Bool, selection: PhotoLibraryPickerSelectionType) {
+        let selection: PhotoLibraryPickerSelectionType = selection
         var asset: PHAsset?
         var assets: [PHAsset] = []
         
@@ -857,7 +857,7 @@ extension UIAlertController {
         }
         buttonAdd.isEnabled = false
         
-        let vc = PhotoLibraryPickerViewController(flow: flow, paging: paging, selection: {
+        let vc = PhotoLibraryPickerViewController(flow: flow, paging: paging, scroll: scroll, selectionStyle: {
             switch selection {
             case .single(_):
                 return .single(action: { new in
@@ -884,15 +884,15 @@ extension UIAlertController {
     }
 }
 
+public typealias SingleSelection = (PHAsset?) -> Swift.Void
+public typealias MultipleSelection = ([PHAsset]) -> Swift.Void
+
+public enum PhotoLibraryPickerSelectionType {
+    case single(action: SingleSelection?)
+    case multiple(action: MultipleSelection?)
+}
+
 final class PhotoLibraryPickerViewController: UIViewController {
-    
-    public typealias SingleSelection = (PHAsset?) -> Swift.Void
-    public typealias MultipleSelection = ([PHAsset]) -> Swift.Void
-    
-    public enum Selection {
-        case single(action: SingleSelection?)
-        case multiple(action: MultipleSelection?)
-    }
     
     // MARK: UI Metrics
     
@@ -944,21 +944,23 @@ final class PhotoLibraryPickerViewController: UIViewController {
         return $0
     }(UICollectionViewFlowLayout())
 
-    fileprivate var selection: Selection?
+    fileprivate var selectionStyle: PhotoLibraryPickerSelectionType?
     fileprivate var assets: [PHAsset] = []
     fileprivate var selectedAssets: [PHAsset] = []
     
     // MARK: Initialize
     
-    required public init(flow: UICollectionView.ScrollDirection, paging: Bool, selection: Selection) {
+    required public init(flow: UICollectionView.ScrollDirection, paging: Bool, scroll: Bool, selectionStyle: PhotoLibraryPickerSelectionType) {
         super.init(nibName: nil, bundle: nil)
         
-        self.selection = selection
+        self.selectionStyle = selectionStyle
         self.layout.scrollDirection = flow
         
         self.collectionView.isPagingEnabled = paging
         
-        switch selection {
+        collectionView.isScrollEnabled = scroll
+        
+        switch selectionStyle {
             
         case .single(_):
             collectionView.allowsSelection = true
@@ -1049,7 +1051,7 @@ extension PhotoLibraryPickerViewController: UICollectionViewDelegate {
     
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         let asset = assets[indexPath.item]
-        switch selection {
+        switch selectionStyle {
             
         case .single(let action)?:
             action?(asset)
@@ -1065,7 +1067,7 @@ extension PhotoLibraryPickerViewController: UICollectionViewDelegate {
     
     func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
         let asset = assets[indexPath.item]
-        switch selection {
+        switch selectionStyle {
         case .multiple(let action)?:
             selectedAssets.contains(asset)
                 ? selectedAssets.remove(asset)
@@ -1106,38 +1108,49 @@ extension PhotoLibraryPickerViewController: UICollectionViewDelegateFlowLayout {
     }
 }
 
-struct ViewControllerWrapper: UIViewControllerRepresentable {
+struct PhotoLibraryPickerRepresentable: UIViewControllerRepresentable {
+    
     typealias UIViewControllerType = PhotoLibraryPickerViewController
     @Binding var assets : [PHAsset]
     
+    var flow: UICollectionView.ScrollDirection = .vertical
+    var paging: Bool = false
+    var scroll: Bool = true
+    var selectionStyle: PhotoLibraryPickerSelectionType
 
-    func makeUIViewController(context: UIViewControllerRepresentableContext<ViewControllerWrapper>) -> ViewControllerWrapper.UIViewControllerType {
-        return PhotoLibraryPickerViewController(flow: .vertical, paging: false, selection: .multiple{ assets in self.assets = assets })
+    func makeUIViewController(context: UIViewControllerRepresentableContext<PhotoLibraryPickerRepresentable>) -> PhotoLibraryPickerViewController {
+        
+        return PhotoLibraryPickerViewController(
+            flow: flow,
+            paging: false,
+            scroll: true,
+            selectionStyle: selectionStyle
+        )
     }
-    
 
-    func updateUIViewController(_ uiViewController: ViewControllerWrapper.UIViewControllerType, context: UIViewControllerRepresentableContext<ViewControllerWrapper>) {
-        //
-    }
+    func updateUIViewController(_ uiViewController: PhotoLibraryPickerViewController, context: UIViewControllerRepresentableContext<PhotoLibraryPickerRepresentable>) { }
 }
 
 
 @available(iOS 13.0, *)
 public struct PhotoLibraryPicker: View {
-    @Environment(\.presentationMode) var presentationMode
-    @Binding var images : [Picture]
-    @State var assets = [PHAsset]()
     
-    public init(_ images: Binding<[Picture]>) {
-       self._images = images
-   }
+    @Binding public var images : [Picture]
+    
+    var flow: UICollectionView.ScrollDirection,
+        paging: Bool,
+        scroll: Bool,
+        multiSelection: Bool
+    
+    @Environment(\.presentationMode) private var presentationMode
+    @State fileprivate var assets: [PHAsset] = []
     
     var saveButton: some View {
         Button(action: {
             self.images = self.assets.map { Picture(asset: $0) }
             self.presentationMode.wrappedValue.dismiss()
         }, label: { Text("Save") }).disabled(assets.isEmpty)
-       }
+   }
        
    var cancelButton: some View {
        Button(action: {
@@ -1147,11 +1160,36 @@ public struct PhotoLibraryPicker: View {
    }
     
     public var body: some View {
-        NavigationView {
-            ViewControllerWrapper(assets: $assets)
-               .navigationBarTitle(Text("Photos"), displayMode: .inline)
-               .navigationBarItems(leading: cancelButton, trailing: saveButton)
-       }
+        if multiSelection {
+            PhotoLibraryPickerRepresentable(
+                assets: $assets,
+                flow: flow,
+                paging: paging,
+                scroll: scroll,
+                selectionStyle: .multiple(action: { newAssets in
+                    withAnimation {
+                        self.assets.removeAll()
+                        self.assets.append(newAssets)
+                    }
+                })
+            )
+        } else {
+            PhotoLibraryPickerRepresentable(
+                assets: $assets,
+                flow: flow,
+                paging: paging,
+                scroll: scroll,
+                selectionStyle: .single(action: { asset in
+                    guard let asset = asset else {
+                        return
+                    }
+                    withAnimation {
+                        self.assets.removeAll()
+                        self.assets.append(asset)
+                    }
+                })
+            )
+        }
     }
 }
 
@@ -1174,8 +1212,14 @@ public struct Picture : Identifiable {
 
 struct PhotoLibraryPicker_Previews: PreviewProvider {
     static var previews: some View {
-        PhotoLibraryPicker(.constant([Picture]()))
+        List {
+            PhotoLibraryPicker(
+                images: .constant([]),
+                flow: .vertical,
+                paging: false,
+                scroll: true,
+                multiSelection: true
+            )
+        }
     }
 }
-
-
